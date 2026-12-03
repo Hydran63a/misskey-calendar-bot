@@ -184,3 +184,73 @@ def test_one_account_only(monkeypatch, capsys):
     assert main.command_run(Args, s, t("2026-12-10 20:00"))
     out = capsys.readouterr().out
     assert "アカウント1：3件" in out and "アカウント2" not in out
+
+
+def test_initial_run_posts_ongoing_once(tmp_path, monkeypatch):
+    now = t("2026-12-03 12:00")
+    cal = ics("""BEGIN:VEVENT
+UID:g
+SUMMARY:【ガチャ】A
+DTSTART;TZID=Asia/Tokyo:20261110T120000
+DTEND;TZID=Asia/Tokyo:20261220T105900
+END:VEVENT
+BEGIN:VEVENT
+UID:e
+SUMMARY:【イベント】B
+DTSTART;VALUE=DATE:20261201
+DTEND;VALUE=DATE:20261210
+END:VEVENT
+BEGIN:VEVENT
+UID:old
+SUMMARY:【ガチャ】終わったもの
+DTSTART;TZID=Asia/Tokyo:20261120T120000
+DTEND;TZID=Asia/Tokyo:20261130T105900
+END:VEVENT""")
+    empty = ics("X-WR-CALNAME:x")
+    current = [empty]
+    monkeypatch.setattr(main, "load", lambda *a, **k: current[0])
+    monkeypatch.setattr(main, "BASE_DIR", tmp_path)
+    posted, broken = [], [False]
+
+    def create(self, text, **kw):
+        if broken[0]:
+            raise MisskeyError("down")
+        posted.append(text)
+    monkeypatch.setattr(main.MisskeyClient, "create_note", create)
+    s = config.Settings("m.example", True, "public", True,
+                        (config.Account("account1", "アカウント1", SECRET, "tok"),))
+
+    class Args:
+        dry_run, sample = False, False
+
+    class Dry:
+        dry_run, sample = True, False
+    assert main.command_run(Dry, s, now) and not (tmp_path / "database").exists()
+    assert main.command_run(Args, s, now) and posted == []  # 空のあいだは初回のまま
+    current[0] = cal
+    broken[0] = True
+    assert not main.command_run(Args, s, now)  # 失敗しても初回のまま
+    broken[0] = False
+    for _ in range(2):
+        assert main.command_run(Args, s, now)
+    assert len(posted) == 2 and all("開催中です" in p for p in posted)
+    assert not any("終わったもの" in p for p in posted)
+
+
+def test_peek_old_database(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE sent (account TEXT, key TEXT)")
+    db.commit()
+    db.close()
+    assert Store.peek_initialized(path, "account1") is False
+
+
+@pytest.mark.parametrize("title,want", [
+    ("【ガチャ】A", "ガチャ"), ("[ガチャ]A", "ガチャ"), ("［ガチャ］A", "ガチャ"),
+    ("【ｶﾞﾁｬ】A", "ガチャ"), ("[ ｲﾍﾞﾝﾄ ] A", "イベント"), (" 【 発売 】A", "発売"),
+    ("A【ガチャ】", ""), ("ガチャ A", ""), ("[ガチャ A", "")])
+def test_mark_variants(title, want):
+    from modules.reminders import mark_of
+    assert mark_of(title) == want

@@ -11,7 +11,31 @@ class Store:
         self._db = sqlite3.connect(path, timeout=30)
         self._db.execute("CREATE TABLE IF NOT EXISTS sent (account TEXT, key TEXT, "
                          "at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (account, key))")
+        self._db.execute("CREATE TABLE IF NOT EXISTS initialized (account TEXT PRIMARY KEY)")
         self._db.commit()
+
+    @staticmethod
+    def peek_initialized(path: Path, account: str) -> bool:
+        """ファイルを作らず・変えずに、初回の通知が済んでいるかを見る（--dry-run 用）。"""
+        if not path.exists():
+            return False
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            return db.execute("SELECT 1 FROM initialized WHERE account=?", (account,)).fetchone() is not None
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return False
+            raise
+        finally:
+            db.close()
+
+    def is_initialized(self, account: str) -> bool:
+        return self._db.execute("SELECT 1 FROM initialized WHERE account=?",
+                                (account,)).fetchone() is not None
+
+    def set_initialized(self, account: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR IGNORE INTO initialized VALUES (?)", (account,))
 
     def close(self) -> None:
         self._db.close()

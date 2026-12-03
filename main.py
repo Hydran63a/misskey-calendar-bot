@@ -17,10 +17,11 @@ from logging.handlers import RotatingFileHandler
 from config import BASE_DIR, Account, Settings, load_settings
 from modules.calendar_source import JST, CalendarError, events_between, load, parse
 from modules.misskey import MisskeyClient, MisskeyError
-from modules.reminders import compose, due_now, plan
+from modules.reminders import compose, due_now, initial_now, plan
 from modules.store import Store
 
 log = logging.getLogger("reminder")
+PAST_DAYS = 10
 MAX_POSTS = 5  # 1回・1アカウントの上限。残りは次の回に送る
 
 
@@ -30,7 +31,7 @@ def get_events(account: Account, now: datetime, days: int, *, sample: bool, save
     else:
         calendar = load(account.ical_url, BASE_DIR / "cache" / f"{account.name}.ics", save=save,
                         warn=lambda m: log.warning("%s：%s", account.label, m))
-    return events_between(calendar, now - timedelta(days=2), now + timedelta(days=days))
+    return events_between(calendar, now - timedelta(days=PAST_DAYS), now + timedelta(days=days))
 
 
 def send(account: Account, reminders, now: datetime, store: Store, client, settings: Settings) -> bool:
@@ -62,7 +63,8 @@ def command_run(args, settings: Settings, now: datetime) -> bool:
         log.error("ENABLE_POSTING=false なので投稿しません（試すときは --dry-run）")
         return False
     ok, used = True, 0
-    store = Store(BASE_DIR / "database" / "reminder.sqlite3") if posting else None
+    db_path = BASE_DIR / "database" / "reminder.sqlite3"
+    store = Store(db_path) if posting else None
     try:
         for account in settings.accounts:
             if not args.sample and not account.ical_url:
@@ -75,10 +77,14 @@ def command_run(args, settings: Settings, now: datetime) -> bool:
             used += 1
             try:
                 events = get_events(account, now, 10, sample=args.sample, save=posting)
-                reminders = due_now(events, now)
+                done = store.is_initialized(account.name) if posting                     else Store.peek_initialized(db_path, account.name)
+                reminders = (due_now if done else initial_now)(events, now)
                 if posting:
                     with MisskeyClient(settings.host, account.token) as client:
                         ok = send(account, reminders, now, store, client, settings) and ok
+                    # 予定が1件も読めないうちと、送り残しがあるうちは、初回のままにする
+                    if not done and events and all(store.is_sent(account.name, r.key) for r in reminders):
+                        store.set_initialized(account.name)
                 else:
                     print(f"=== {account.label}：{len(reminders)}件 ===")
                     for reminder in reminders:
@@ -126,7 +132,7 @@ def command_check(args, settings: Settings, now: datetime) -> bool:
         try:
             if not account.ical_url:
                 raise CalendarError("カレンダーの URL が未設定です")
-            print(f"{account.label}：予定 {len(get_events(account, now, 30, sample=False, save=False))}件（前後1か月ほど）")
+            print(f"{account.label}：予定 {len(get_events(account, now, 30, sample=False, save=False))}件（{PAST_DAYS}日前～30日後）")
             if not (account.token and settings.host):
                 raise MisskeyError("MISSKEY_HOST かトークンが未設定です")
             with MisskeyClient(settings.host, account.token) as client:

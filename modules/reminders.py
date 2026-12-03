@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 
@@ -28,8 +29,9 @@ class Reminder:
 
 
 def mark_of(title: str) -> str:
-    match = re.match(r"【(.+?)】", title)
-    return match.group(1).strip() if match else ""
+    # NFKC で、全角の［］は半角の [] に、半角カナは全角カナにそろう
+    match = re.match(r"\s*(?:【([^】]+)】|\[([^\]]+)\])", unicodedata.normalize("NFKC", title))
+    return (match.group(1) or match.group(2)).strip() if match else ""
 
 
 def _at(anchor: datetime, days_before: int, clock: time) -> datetime:
@@ -73,6 +75,17 @@ def due_now(events: list[Event], now: datetime) -> list[Reminder]:
     return sorted(found, key=lambda r: (r.anchor, r.event.title))
 
 
+def initial_now(events: list[Event], now: datetime) -> list[Reminder]:
+    """初回用：今送る通知に、すでに始まっている（まだ終わっていない）予定を加える。"""
+    found = due_now(events, now)
+    covered = {r.event for r in found}
+    for event in events:
+        if event in covered or deadline_of(event) <= now:
+            continue
+        found += [r for r in plan(event) if r.kind == "start" and r.due <= now]
+    return sorted(found, key=lambda r: (r.anchor, r.event.title))
+
+
 def format_time(value: datetime, all_day: bool) -> str:
     text = f"{value.month}/{value.day}({'月火水木金土日'[value.weekday()]})"
     return text if all_day else f"{text} {value:%H:%M}"
@@ -87,7 +100,10 @@ def compose(reminder: Reminder, now: datetime) -> str:
 
     if reminder.kind == "start":
         icon = "🎫" if mark == "チケット" else "🎮"
-        lead = "受付が始まりました。" if mark == "チケット" else "始まりました。"
+        if now >= reminder.due + START_LIMIT:
+            lead = "受付中です。" if mark == "チケット" else "開催中です。"
+        else:
+            lead = "受付が始まりました。" if mark == "チケット" else "始まりました。"
         detail = f"{end_word}：{format_time(deadline_of(event), event.all_day)}"
     elif reminder.kind == "end":
         icon = "⏰"
