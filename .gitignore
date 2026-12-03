@@ -1,0 +1,13 @@
+# 秘密情報（絶対に公開しない）
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+# 実行時に作られるファイル（cache にはカレンダーの中身が入る）
+logs/
+cache/
+database/
+.claude/

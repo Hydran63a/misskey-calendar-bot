@@ -1,0 +1,22 @@
+[Unit]
+Description=Reminder bot - post due reminders
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=calbot
+Group=calbot
+WorkingDirectory=/opt/misskey-calendar-bot
+ExecStart=/opt/misskey-calendar-bot/.venv/bin/python main.py run
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/misskey-calendar-bot/logs /opt/misskey-calendar-bot/database /opt/misskey-calendar-bot/cache
