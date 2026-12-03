@@ -10,7 +10,7 @@ from modules.calendar_source import JST, Event
 
 EVENING = time(20, 0)  # 7日前・3日前・前日の通知
 MORNING = time(8, 0)   # 当日の通知
-START_LIMIT = timedelta(hours=6)  # 開始の通知は、これより遅れたら送らない
+START_LIMIT = timedelta(hours=6)  # 開始の通知がこれより遅れたら「開催中」と書く
 DATE_MARKS = {"発売": "発売", "ライブ": "開催"}
 PERIOD_MARKS = {"チケット": "締切", "イベント": "終了", "ガチャ": "終了"}
 
@@ -51,7 +51,7 @@ def plan(event: Event) -> list[Reminder]:
         days = (3, 1) if mark == "チケット" else (1,)
         dues = [_at(end, d, EVENING) for d in days] + [end - timedelta(hours=3)]
         if event.end > event.start:
-            items.append(("start", event.start, begin, min(begin + START_LIMIT, end)))
+            items.append(("start", event.start, begin, end))
             dues = [due for due in dues if due > begin]
         items += [("end", end, due, end) for due in dues]
     else:
@@ -72,17 +72,6 @@ def plan(event: Event) -> list[Reminder]:
 
 def due_now(events: list[Event], now: datetime) -> list[Reminder]:
     found = [r for e in events for r in plan(e) if r.due <= now < r.expires]
-    return sorted(found, key=lambda r: (r.anchor, r.event.title))
-
-
-def initial_now(events: list[Event], now: datetime) -> list[Reminder]:
-    """初回用：今送る通知に、すでに始まっている（まだ終わっていない）予定を加える。"""
-    found = due_now(events, now)
-    covered = {r.event for r in found}
-    for event in events:
-        if event in covered or deadline_of(event) <= now:
-            continue
-        found += [r for r in plan(event) if r.kind == "start" and r.due <= now]
     return sorted(found, key=lambda r: (r.anchor, r.event.title))
 
 

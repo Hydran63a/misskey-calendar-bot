@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import time as clock
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -17,10 +18,15 @@ from icalendar import Calendar
 from modules.misskey import make_ssl_context
 
 JST = ZoneInfo("Asia/Tokyo")
+REST_SECONDS = 3600  # Google に断られたら、この秒数だけ読みに行かない
 
 
 class CalendarError(Exception):
     """カレンダーを読めなかった。メッセージに URL（秘密）は入れない。"""
+
+
+class RefusedError(CalendarError):
+    """Google に断られた（403・429）。"""
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,8 @@ def download(url: str, transport: httpx.BaseTransport | None = None) -> bytes:
             response = client.get(url)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise CalendarError(f"カレンダーに接続できません（{type(exc).__name__}）") from None
+    if response.status_code in (403, 429):
+        raise RefusedError(f"Google に断られました（HTTP {response.status_code}）")
     if response.status_code != 200:
         raise CalendarError(f"カレンダーを取得できません（HTTP {response.status_code}）")
     return response.content
@@ -56,10 +64,16 @@ def parse(data: bytes) -> Calendar:
 
 def load(url: str, cache: Path, *, save: bool, warn=lambda message: None) -> Calendar:
     """取得して控えを残す。取得できなければ前回の控えを使う。"""
+    rest = cache.with_suffix(".rest")  # 断られた時刻の目印
     try:
+        if rest.exists() and 0 <= clock.time() - rest.stat().st_mtime < REST_SECONDS:
+            raise CalendarError("Google に断られたので、1時間休んでいます")
         data = download(url)
         calendar = parse(data)
     except CalendarError as exc:
+        if save and isinstance(exc, RefusedError):
+            rest.parent.mkdir(parents=True, exist_ok=True)
+            rest.touch()
         if not cache.exists():
             raise
         warn(f"{exc}。前回の控えを使います")

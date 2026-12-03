@@ -1,4 +1,6 @@
-from datetime import datetime, timedelta
+import json
+import os
+from datetime import datetime
 
 import httpx
 import pytest
@@ -45,7 +47,7 @@ def test_ticket():
 def test_game_event_and_expiry():
     e = ev("【イベント】A", "2026-12-10 17:00", "2026-12-20 10:59")
     assert dues(e) == [("start", "12/10 17:00"), ("end", "12/19 20:00"), ("end", "12/20 07:59")]
-    assert due_now([e], t("2026-12-11 12:00")) == []
+    assert [r.kind for r in due_now([e], t("2026-12-11 12:00"))] == ["start"]
     assert due_now([e], t("2026-12-20 10:59")) == []
 
 
@@ -186,65 +188,44 @@ def test_one_account_only(monkeypatch, capsys):
     assert "アカウント1：3件" in out and "アカウント2" not in out
 
 
-def test_initial_run_posts_ongoing_once(tmp_path, monkeypatch):
-    now = t("2026-12-03 12:00")
-    cal = ics("""BEGIN:VEVENT
-UID:g
-SUMMARY:【ガチャ】A
-DTSTART;TZID=Asia/Tokyo:20261110T120000
-DTEND;TZID=Asia/Tokyo:20261220T105900
-END:VEVENT
-BEGIN:VEVENT
-UID:e
-SUMMARY:【イベント】B
-DTSTART;VALUE=DATE:20261201
-DTEND;VALUE=DATE:20261210
-END:VEVENT
-BEGIN:VEVENT
-UID:old
-SUMMARY:【ガチャ】終わったもの
-DTSTART;TZID=Asia/Tokyo:20261120T120000
-DTEND;TZID=Asia/Tokyo:20261130T105900
-END:VEVENT""")
-    empty = ics("X-WR-CALNAME:x")
-    current = [empty]
-    monkeypatch.setattr(main, "load", lambda *a, **k: current[0])
-    monkeypatch.setattr(main, "BASE_DIR", tmp_path)
-    posted, broken = [], [False]
+def test_late_registration_posts_ongoing_once(tmp_path):
+    store = Store(tmp_path / "s.sqlite3")
+    account = config.Account("account1", "アカウント1", "", "")
+    e = ev("【ガチャ】A", "2026-11-10 17:00", "2026-12-20 10:59")
+    posted = []
 
-    def create(self, text, **kw):
-        if broken[0]:
-            raise MisskeyError("down")
-        posted.append(text)
-    monkeypatch.setattr(main.MisskeyClient, "create_note", create)
-    s = config.Settings("m.example", True, "public", True,
-                        (config.Account("account1", "アカウント1", SECRET, "tok"),))
-
-    class Args:
-        dry_run, sample = False, False
-
-    class Dry:
-        dry_run, sample = True, False
-    assert main.command_run(Dry, s, now) and not (tmp_path / "database").exists()
-    assert main.command_run(Args, s, now) and posted == []  # 空のあいだは初回のまま
-    current[0] = cal
-    broken[0] = True
-    assert not main.command_run(Args, s, now)  # 失敗しても初回のまま
-    broken[0] = False
-    for _ in range(2):
-        assert main.command_run(Args, s, now)
-    assert len(posted) == 2 and all("開催中です" in p for p in posted)
-    assert not any("終わったもの" in p for p in posted)
+    def ok(request):
+        posted.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"createdNote": {"id": "1"}})
+    for now in (t("2026-12-03 12:00"), t("2026-12-03 12:05"), t("2026-12-05 12:00")):
+        main.send(account, due_now([e], now), now, store, client(ok), settings())
+    assert len(posted) == 1 and "開催中です" in posted[0]
+    now = t("2026-12-19 21:00")  # 終了の前日20時より後は、終了の通知だけ
+    assert [r.kind for r in due_now([e], now)] == ["end"]
+    assert due_now([e], t("2026-12-20 11:00")) == []
+    store.close()
 
 
-def test_peek_old_database(tmp_path):
-    import sqlite3
-    path = tmp_path / "old.sqlite3"
-    db = sqlite3.connect(path)
-    db.execute("CREATE TABLE sent (account TEXT, key TEXT)")
-    db.commit()
-    db.close()
-    assert Store.peek_initialized(path, "account1") is False
+def test_rest_after_refusal(tmp_path, monkeypatch):
+    cache = tmp_path / "a.ics"
+    cache.write_bytes((config.BASE_DIR / "samples" / "account1.ics").read_bytes())
+    calls = []
+
+    def refused(url):
+        calls.append(1)
+        return real(url, httpx.MockTransport(lambda r: httpx.Response(429)))
+    real = cs.download
+    monkeypatch.setattr(cs, "download", refused)
+    cs.load(SECRET, cache, save=False)
+    assert not cache.with_suffix(".rest").exists()  # 確認だけのときは何も書かない
+    for _ in range(3):
+        cs.load(SECRET, cache, save=True)  # 控えで動き続ける
+    assert len(calls) == 2
+    rest = cache.with_suffix(".rest")
+    old = rest.stat().st_mtime - cs.REST_SECONDS - 1
+    os.utime(rest, (old, old))
+    cs.load(SECRET, cache, save=True)
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize("title,want", [

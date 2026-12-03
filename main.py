@@ -17,7 +17,7 @@ from logging.handlers import RotatingFileHandler
 from config import BASE_DIR, Account, Settings, load_settings
 from modules.calendar_source import JST, CalendarError, events_between, load, parse
 from modules.misskey import MisskeyClient, MisskeyError
-from modules.reminders import compose, due_now, initial_now, plan
+from modules.reminders import compose, due_now, plan
 from modules.store import Store
 
 log = logging.getLogger("reminder")
@@ -63,8 +63,7 @@ def command_run(args, settings: Settings, now: datetime) -> bool:
         log.error("ENABLE_POSTING=false なので投稿しません（試すときは --dry-run）")
         return False
     ok, used = True, 0
-    db_path = BASE_DIR / "database" / "reminder.sqlite3"
-    store = Store(db_path) if posting else None
+    store = Store(BASE_DIR / "database" / "reminder.sqlite3") if posting else None
     try:
         for account in settings.accounts:
             if not args.sample and not account.ical_url:
@@ -77,14 +76,10 @@ def command_run(args, settings: Settings, now: datetime) -> bool:
             used += 1
             try:
                 events = get_events(account, now, 10, sample=args.sample, save=posting)
-                done = store.is_initialized(account.name) if posting                     else Store.peek_initialized(db_path, account.name)
-                reminders = (due_now if done else initial_now)(events, now)
+                reminders = due_now(events, now)
                 if posting:
                     with MisskeyClient(settings.host, account.token) as client:
                         ok = send(account, reminders, now, store, client, settings) and ok
-                    # 予定が1件も読めないうちと、送り残しがあるうちは、初回のままにする
-                    if not done and events and all(store.is_sent(account.name, r.key) for r in reminders):
-                        store.set_initialized(account.name)
                 else:
                     print(f"=== {account.label}：{len(reminders)}件 ===")
                     for reminder in reminders:
